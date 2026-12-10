@@ -2,6 +2,7 @@
 #include "Platform.h"
 #include "GameLauncher.h"
 #include "Updates.h"
+#include "TrayIcon.h"
 #include <thread>
 #include <shellapi.h>
 #include <commctrl.h>
@@ -16,7 +17,7 @@
 namespace {
 constexpr UINT ActivityMessage=WM_APP+11,StatusMessage=WM_APP+12,TrayMessage=WM_APP+13;
 constexpr UINT UpdateMessage=WM_APP+14;
-constexpr int CheckUpdate=105;
+constexpr int CheckUpdate=105,ExitButton=106;
 class UpdateWindow:public ui::Window {
     elka::UpdateResult update;
 public:
@@ -38,17 +39,21 @@ public:
 };
 class MainWindow:public ui::Window {
     elka::Settings draft,saved;std::wstring directory,loadError,status=L"Starting…";std::unique_ptr<elka::Monitor> monitor;
-    int selected=-1,page=Profiles;bool loading=false,dirty=false,paused=false,startup=false,trayAdded=false,isolated=false;UINT taskbarCreated=0;
+    int selected=-1,page=Profiles;bool loading=false,dirty=false,paused=false,startup=false,isolated=false,trayFailed=false;UINT taskbarCreated=0;elka::TrayIcon tray;
     std::deque<std::wstring> history;
     std::unique_ptr<elka::GameLauncher> launcher;
     std::thread updateThread;elka::UpdateResult updateResult;bool updating=false;
     const std::vector<int> profileControls{ProfileList,AddProfile,RemoveProfile,Name,Enabled,Trigger,TriggerProcess,TriggerExe,TargetList,AddProcess,AddExe,AddGame,EditTarget,RemoveTarget,200,201,202,203,204};
     const std::vector<int> settingsControls{Passive,Startup,Elevate,Admin,UseLauncher,LauncherLayout,LauncherLibrary,ShowLauncher,210,211,212,213,214};
 public:
-    explicit MainWindow(std::wstring dir,bool custom):directory(std::move(dir)),isolated(custom){elka::LoadSettings(directory,draft,loadError);saved=draft;startup=isolated?false:elka::StartupEnabled();}
+    explicit MainWindow(std::wstring dir,bool custom,elka::TrayApi api={}):directory(std::move(dir)),isolated(custom),tray(api){elka::LoadSettings(directory,draft,loadError);saved=draft;startup=isolated?false:elka::StartupEnabled();}
     ~MainWindow(){if(updateThread.joinable())updateThread.join();}
     void Created()override{
         taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
+        // Explorer runs at normal integrity even when Multi-Launch is elevated.
+        // Allow only the two shell notifications, never the pointer-bearing app messages.
+        bool recoveryAllowed=taskbarCreated&&ChangeWindowMessageFilterEx(hwnd,taskbarCreated,MSGFLT_ALLOW,nullptr);
+        ChangeWindowMessageFilterEx(hwnd,TrayMessage,MSGFLT_ALLOW,nullptr);
         Button(L"Profiles",Profiles);Button(L"History",History);Button(L"Settings",SettingsPage);Button(L"Hide to tray",Hide);
         Button(L"Games",GamesButton);Button(L"+ Game",AddGame);
         Button(L"Check updates",CheckUpdate);
@@ -57,7 +62,7 @@ public:
         Label(L"01   WHEN THIS APPLICATION RUNS",201);Edit(L"",Trigger,true);Button(L"From processes",TriggerProcess);Button(L"Browse EXE",TriggerExe);
         Label(L"02   LAUNCH THESE APPLICATIONS",202);List(TargetList,56);Button(L"+ From processes",AddProcess);Button(L"+ Browse EXE",AddExe);Button(L"Edit",EditTarget);Button(L"Remove",RemoveTarget);
         Label(L"Choose one trigger, then add up to ten applications below.",203);Label(L"Targets launch once per trigger session. Closing the trigger rearms the profile.",204);
-        Button(L"Save changes",Save,true);Button(L"Pause",Pause);
+        Button(L"Save changes",Save,true);Button(L"Pause",Pause);Button(L"Exit",ExitButton);
         List(HistoryList,50);
         Label(L"PROCESS DETECTION",210);Check(L"Passive mode · Windows process notifications",Passive,draft.passive);
         Label(L"Requires administrator rights. Windows notifies Multi-Launch when a process starts or stops.\nThere are no repeating process scans in this mode.",211);
@@ -71,8 +76,9 @@ public:
         Button(L"Launcher layout",LauncherLayout);Button(L"Installed games",LauncherLibrary);Button(L"Show launcher",ShowLauncher);
         if(isolated)EnableWindow(Get(Startup),FALSE);
         ReadHistory();for(const auto& line:history)SendMessageW(Get(HistoryList),LB_ADDSTRING,0,reinterpret_cast<LPARAM>(line.c_str()));
+        if(!recoveryAllowed)Log(L"Windows taskbar recovery notifications could not be enabled. Hide to tray will still retry registration.");
         ReloadProfiles();SelectProfile(draft.profiles.empty()?-1:0);SwitchPage(Profiles);
-        AddTray();
+        auto icon=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(101));if(!icon)icon=LoadIconW(nullptr,IDI_APPLICATION);tray.Attach(hwnd,TrayMessage,icon);UpdateTray();
         auto post=[this](UINT message,const std::wstring& text){auto p=new std::wstring(text);if(!PostMessageW(hwnd,message,0,reinterpret_cast<LPARAM>(p)))delete p;};
         monitor=std::make_unique<elka::Monitor>([post](const auto& text){post(ActivityMessage,text);},[post](const auto& text){post(StatusMessage,text);});
         monitor->Configure(saved,false);
@@ -91,7 +97,7 @@ public:
         Place(AddProcess,x,h-148,158,34);Place(AddExe,x+170,h-148,140,34);Place(EditTarget,w-202,h-148,76,34);Place(RemoveTarget,w-114,h-148,86,34);
         Place(AddGame,x+320,h-148,90,34);
         Place(204,x,h-100,cw,36);
-        Place(Save,w-174,h-50,146,34);Place(Pause,w-278,h-50,92,34);
+        Place(Save,w-174,h-50,146,34);Place(Pause,w-278,h-50,92,34);Place(ExitButton,w-382,h-50,92,34);
         Place(HistoryList,28,126,w-56,h-204);
         Place(210,36,128,w-72,24);Place(Passive,36,163,w-72,36);Place(211,66,212,w-100,52);Place(212,66,280,w-100,52);
         Place(Admin,36,330,w-72,36);Place(Startup,36,376,w-72,36);Place(213,66,426,w-100,54);Place(Elevate,36,496,224,36);Place(214,36,546,w-72,50);Place(UseLauncher,36,605,w-72,36);Place(LauncherLayout,36,650,160,34);Place(LauncherLibrary,208,650,160,34);Place(ShowLauncher,380,650,150,34);
@@ -104,7 +110,8 @@ public:
         const auto heading=page==Profiles?L"YOUR PROFILES   "+std::to_wstring(draft.profiles.size())+L" / 10":page==History?L"RECENT ACTIVITY   ·   LAST 200 EVENTS":L"SETTINGS";
         TextAt(dc,heading,{S(28),S(100),r.right-S(28),S(122)},ui::Muted,bold);
         Box(dc,{S(24),S(h-64),r.right-S(24),S(h-63)},ui::Edge);
-        TextAt(dc,(dirty?L"Unsaved changes   ·   ":L"")+status,{S(28),S(h-52),S(w-294),S(h-18)},dirty?ui::Danger:ui::Accent);
+        auto shownStatus=tray.Available()?status:tray.Retrying()?L"Waiting for Windows tray · retrying…":L"Tray unavailable · choose Retry tray or Exit";
+        TextAt(dc,(dirty?L"Unsaved changes   ·   ":L"")+shownStatus,{S(28),S(h-52),S(w-398),S(h-18)},dirty||!tray.Available()?ui::Danger:ui::Accent);
         if(page==Profiles&&selected<0){TextAt(dc,L"One app starts. The rest follow.",{S(292),S(235),S(w-50),S(280)},ui::Text,title);TextAt(dc,L"Create a profile on the left to choose a trigger\nand the applications it should launch.",{S(294),S(302),S(w-50),S(374)},ui::Muted,font,DT_LEFT|DT_WORDBREAK);}
         if(page==Profiles&&selected>=0&&draft.profiles[selected].targets.empty()){TextAt(dc,L"Add applications using the buttons below.",{S(294),S(426),S(w-44),S(472)},ui::Muted);}
     }
@@ -137,7 +144,7 @@ public:
         if(id==Name&&code==EN_CHANGE){MarkDirty();return;}
         if(id==ProfileList&&code==LBN_SELCHANGE){Capture();auto index=static_cast<int>(SendMessageW(Get(ProfileList),LB_GETCURSEL,0,0));ReloadProfiles();SelectProfile(index);return;}
         if(id==Enabled||id==Passive||id==Startup||id==Admin){if(id==Passive&&Checked(Passive))Checked(Admin,true);if(id==Admin&&!Checked(Admin))Checked(Passive,false);MarkDirty();return;}
-        if(id==Hide){Close();return;}if(id==Save){SaveConfig(true);return;}if(id==Pause){paused=!paused;Value(Pause,paused?L"Resume":L"Pause");monitor->Configure(saved,paused);Log(paused?L"Monitoring paused.":L"Monitoring resumed.");UpdateTray();return;}if(id==Elevate){RestartAdmin();return;}
+        if(id==ExitButton){Exit();return;}if(id==Hide){Close();return;}if(id==Save){SaveConfig(true);return;}if(id==Pause){paused=!paused;Value(Pause,paused?L"Resume":L"Pause");monitor->Configure(saved,paused);Log(paused?L"Monitoring paused.":L"Monitoring resumed.");UpdateTray();return;}if(id==Elevate){RestartAdmin();return;}
         if(id==AddProfile){if(draft.profiles.size()>=elka::MaxProfiles)return;Capture();draft.profiles.push_back({elka::NewId(),L"Profile "+std::to_wstring(draft.profiles.size()+1),L"",true,{}});ReloadProfiles();SelectProfile(static_cast<int>(draft.profiles.size()-1));MarkDirty();SetFocus(Get(Name));SendMessageW(Get(Name),EM_SETSEL,0,-1);return;}
         if(selected<0)return;auto& p=draft.profiles[selected];
         if(id==AddGame){if(p.targets.size()>=elka::MaxTargets)return;auto target=launcher->PickTarget(hwnd);if(target){p.targets.push_back(*target);ReloadTargets();MarkDirty();}return;}
@@ -158,17 +165,24 @@ public:
     void Log(const std::wstring& text){SYSTEMTIME t{};GetLocalTime(&t);wchar_t stamp[40]{};swprintf_s(stamp,L"%04u-%02u-%02u  %02u:%02u:%02u   ",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond);auto line=stamp+text;std::replace(line.begin(),line.end(),L'\r',L' ');std::replace(line.begin(),line.end(),L'\n',L' ');history.push_back(line);if(history.size()>200){history.pop_front();SendMessageW(Get(HistoryList),LB_DELETESTRING,0,0);}SendMessageW(Get(HistoryList),LB_ADDSTRING,0,reinterpret_cast<LPARAM>(line.c_str()));SendMessageW(Get(HistoryList),LB_SETTOPINDEX,history.size()>9?history.size()-9:0,0);
         std::error_code ec;std::filesystem::create_directories(directory,ec);if(!ec){std::ofstream f(std::filesystem::path(directory)/L"history.log",std::ios::binary|std::ios::trunc);for(const auto& item:history)f<<elka::ToUtf8(item)<<'\n';}
     }
-    void AddTray(){NOTIFYICONDATAW n{sizeof(n)};n.hWnd=hwnd;n.uID=1;n.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;n.uCallbackMessage=TrayMessage;n.hIcon=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(101));wcscpy_s(n.szTip,L"Elka Multi-Launch");trayAdded=Shell_NotifyIconW(NIM_ADD,&n)!=FALSE;if(trayAdded){n.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&n);}}
-    void UpdateTray(){NOTIFYICONDATAW n{sizeof(n)};n.hWnd=hwnd;n.uID=1;n.uFlags=NIF_TIP;wcscpy_s(n.szTip,paused?L"Elka Multi-Launch · paused":L"Elka Multi-Launch · monitoring");Shell_NotifyIconW(NIM_MODIFY,&n);}
+    void TrayChanged(){
+        if(tray.Available()){if(trayFailed)Log(L"System tray icon restored.");trayFailed=false;Value(Hide,L"Hide to tray");}
+        else{if(!trayFailed)Log(L"System tray registration failed. Retrying for up to one minute; window kept visible.");trayFailed=true;Value(Hide,L"Retry tray");ShowWindow(hwnd,SW_SHOWNOACTIVATE);}
+        InvalidateRect(hwnd,nullptr,FALSE);
+    }
+    void UpdateTray(){tray.SetPaused(paused);tray.Ensure();TrayChanged();}
+    void ShowInitial(bool quiet){ShowWindow(hwnd,quiet&&tray.Available()?SW_HIDE:quiet?SW_SHOWNOACTIVATE:SW_SHOW);}
     void Reveal(){ShowWindow(hwnd,SW_RESTORE);SetForegroundWindow(hwnd);}
-    void Close()override{if(trayAdded)ShowWindow(hwnd,SW_HIDE);else{ui::Notice(hwnd,L"Tray unavailable",L"The Windows notification area is unavailable. Multi-Launch will stay visible so you can still control it.");}}
-    void Exit(){if(dirty&&!ui::Notice(hwnd,L"Unsaved changes",L"Exit without saving your latest changes?",true))return;launcher.reset();monitor->Stop();NOTIFYICONDATAW n{sizeof(n)};n.hWnd=hwnd;n.uID=1;Shell_NotifyIconW(NIM_DELETE,&n);End(0);PostQuitMessage(0);}
+    void Close()override{UpdateTray();if(tray.Available())ShowWindow(hwnd,SW_HIDE);}
+    void Exit(){if(dirty&&!ui::Notice(hwnd,L"Unsaved changes",L"Exit without saving your latest changes?",true))return;launcher.reset();monitor->Stop();tray.Remove();End(0);PostQuitMessage(0);}
     LRESULT Message(UINT msg,WPARAM w,LPARAM l,bool& handled)override{
         handled=true;
         if(msg==UpdateMessage){if(updateThread.joinable())updateThread.join();updating=false;EnableWindow(Get(CheckUpdate),TRUE);Value(CheckUpdate,L"Check updates");UpdateWindow dialog(updateResult);dialog.Create(L"GitHub updates",570,240,hwnd);dialog.Modal(hwnd);return 0;}
         if(msg==ActivityMessage||msg==StatusMessage){std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(l));if(msg==ActivityMessage)Log(*text);else{status=*text;Log(status);InvalidateRect(hwnd,nullptr,FALSE);}return 0;}
-        if(msg==taskbarCreated&&taskbarCreated){AddTray();if(!trayAdded)Reveal();return 0;}
-        if(msg==TrayMessage){auto event=LOWORD(l);if(event==WM_LBUTTONDBLCLK||event==NIN_KEYSELECT)Reveal();else if(event==WM_CONTEXTMENU){HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_OWNERDRAW,1,L"Open Multi-Launch");AppendMenuW(menu,MF_OWNERDRAW,2,paused?L"Resume monitoring":L"Pause monitoring");AppendMenuW(menu,MF_OWNERDRAW,3,L"Exit");auto brush=CreateSolidBrush(ui::Panel);MENUINFO appearance{sizeof(appearance)};appearance.fMask=MIM_BACKGROUND;appearance.hbrBack=brush;SetMenuInfo(menu,&appearance);POINT p{};GetCursorPos(&p);SetForegroundWindow(hwnd);auto item=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,nullptr);DestroyMenu(menu);DeleteObject(brush);PostMessageW(hwnd,WM_NULL,0,0);if(item==1)Reveal();if(item==2)Command(Pause,BN_CLICKED);if(item==3)Exit();}return 0;}
+        if(msg==taskbarCreated&&taskbarCreated){UpdateTray();return 0;}
+        if(msg==WM_TIMER&&tray.OnTimer(w)){TrayChanged();if(!tray.Available()&&!tray.Retrying())Log(L"System tray is still unavailable. Use Retry tray to try again, or Exit to close Multi-Launch.");return 0;}
+        if(msg==WM_DESTROY){tray.Remove();handled=false;return 0;}
+        if(msg==TrayMessage){if(!tray.Matches(w,l))return 0;auto event=LOWORD(l);if(event==WM_LBUTTONDBLCLK||event==NIN_KEYSELECT)Reveal();else if(event==WM_CONTEXTMENU||event==WM_RBUTTONUP){HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_OWNERDRAW,1,L"Open Multi-Launch");AppendMenuW(menu,MF_OWNERDRAW,2,paused?L"Resume monitoring":L"Pause monitoring");AppendMenuW(menu,MF_OWNERDRAW,3,L"Exit");auto brush=CreateSolidBrush(ui::Panel);MENUINFO appearance{sizeof(appearance)};appearance.fMask=MIM_BACKGROUND;appearance.hbrBack=brush;SetMenuInfo(menu,&appearance);POINT p{};GetCursorPos(&p);SetForegroundWindow(hwnd);auto item=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,nullptr);DestroyMenu(menu);DeleteObject(brush);PostMessageW(hwnd,WM_NULL,0,0);if(item==1)Reveal();if(item==2)Command(Pause,BN_CLICKED);if(item==3)Exit();}return 0;}
         if(msg==WM_GETMINMAXINFO){auto info=reinterpret_cast<MINMAXINFO*>(l);info->ptMinTrackSize={S(1020),S(770)};return 0;}
         if(msg==WM_QUERYENDSESSION)return TRUE;
         if(msg==WM_ENDSESSION&&w){if(monitor)monitor->Stop();return 0;}
@@ -176,6 +190,7 @@ public:
     }
 };
 }
+#ifndef ELKA_TRAY_TEST
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
@@ -211,7 +226,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
     int result=0;
     {MainWindow main(directory,custom);if(main.Create(windowTitle,1120,760,nullptr,true)){
         if(!startupError.empty())ui::Notice(main.hwnd,L"Startup needs attention",startupError);
-        ShowWindow(main.hwnd,tray?SW_HIDE:SW_SHOW);MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){HWND root=msg.hwnd?GetAncestor(msg.hwnd,GA_ROOT):main.hwnd;if(!IsDialogMessageW(root,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}result=static_cast<int>(msg.wParam);
+        main.ShowInitial(tray);MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){HWND root=msg.hwnd?GetAncestor(msg.hwnd,GA_ROOT):main.hwnd;if(!IsDialogMessageW(root,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}result=static_cast<int>(msg.wParam);
     }else result=1;}
     ReleaseMutex(mutex);CloseHandle(mutex);CoUninitialize();return result;
 }
+#endif

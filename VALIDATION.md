@@ -1,11 +1,15 @@
-# Elka Multi-Launch 0.2.0-dev.8 — validation
+# Elka Multi-Launch 0.2.0-dev.9 — validation
 
-Validated on the development Windows machine on 19 November 2026. This is an unsigned development prerelease.
+Tray recovery validated on the development Windows machine on 10 December 2026. Earlier feature validation below was recorded on 19 November 2026 unless stated otherwise. This is an unsigned development prerelease.
 
 ## Automated checks
 
 - Release x64 builds with MSVC v145 and Windows SDK 10.0.26100.0, with warnings treated as errors.
-- **324 core, feature and rendering-regression checks passed**, including 43 new installed-game discovery/parser checks, the original trigger rules/settings, launcher presets/layout, icon fixes and drawer-animation checks.
+- **348 core, feature and rendering-regression checks passed** on 10 December, including 24 tray-recovery checks, 43 installed-game discovery/parser checks, the original trigger rules/settings, launcher presets/layout, icon fixes and drawer-animation checks.
+- **10 native main-window tray checks passed** on an inactive desktop with controlled shell responses. They cover failed quiet startup remaining visible, immediate Hide retry, delayed recovery, duplicate taskbar notifications, Explorer icon loss, the main-window Exit button, and timer cleanup. No live Explorer restart or user input was used.
+- Tray failure coverage includes one icon identity, MODIFY-before-ADD duplicate handling, tooltip preservation, both callback formats, a six-retry/60-second backoff ceiling, manual recovery after exhaustion, queued/unrelated timer messages, timer creation failure and shutdown during recovery. Successful registration cancels all tray retry work. Only TaskbarCreated and the tray callback are permitted through the elevated main window's message filter; pointer-bearing internal messages remain unchanged.
+- Read-only diagnosis of a dev.8 session found a successful Windows tray-icon lookup while Multi-Launch displayed its unavailable message. This confirms that the app's stored tray state could disagree with Windows; the triggering broadcast was not logged by dev.8. The old code overwrote success when a repeated ADD failed for an existing icon, did not retry on Hide, and could hide a failed quiet startup.
+- Live dev.9 verification confirmed one running installed app, administrator elevation, a registered tray icon and a hidden main window after quiet startup. A normal-permission helper delivered TaskbarCreated directly to that elevated app; the icon stayed registered and the window stayed hidden. This exercised the duplicate notification and message-filter paths without restarting Explorer. Saved settings and favorites matched their backup. Actual Explorer termination/restart was not performed.
 - **7 native discovery lifecycle checks passed** on an inactive test desktop. The configured library scans once on initial load, remains idle, refreshes once through the actual Library button, then remains idle again. No desktop switch, user input or vendor game launch was used.
 - **8 native dark folder-picker checks passed** on an inactive test desktop, covering a quoted Unicode folder, Cancel, and an invalid folder staying open without accepting the previous location. No desktop switch or user input was used.
 - Animation checks cover all twelve supported Open/Build combinations with controls shown/hidden at 100% and 200% scaling, a negative-coordinate monitor, outward-first reveal, subsequent node order/direction, monotonic growth inside fixed artwork bounds, exact final placement, wrapping/pagination, transparent gaps and a maximum 1.5-second duration. The exported five-stage native preview was inspected for Open Up + Build Left.

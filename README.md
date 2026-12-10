@@ -2,7 +2,7 @@
 
 A small, dark-only Windows tray application with optional floating game-launcher tiles. One application starts; up to ten companion applications launch automatically. Native C++17 and Win32, with no .NET, WebView, Electron, downloaded runtime, service, or driver. Game discovery works locally; GitHub is contacted only when you choose **Check updates**.
 
-**Development release:** [v0.2.0-dev.8 downloads](https://github.com/torment78/Elka.MultiLaunch/releases/tag/v0.2.0-dev.8). Choose the dark installer or the portable ZIP. Development builds are prereleases; a stable release is not available yet. Current source is on the `dev` branch.
+**Development release:** [v0.2.0-dev.9 downloads](https://github.com/torment78/Elka.MultiLaunch/releases/tag/v0.2.0-dev.9). Choose the dark installer or the portable ZIP. Development builds are prereleases; a stable release is not available yet. Current source is on the `dev` branch.
 
 ## Use
 
@@ -15,6 +15,8 @@ A small, dark-only Windows tray application with optional floating game-launcher
 The trigger is the application you start yourself. Multi-Launch watches for it; it does not start the trigger. A trigger already running when a profile is first enabled also fires the profile. The profile fires once per continuous running session, including multiple simultaneous instances. It rearms after all instances stop. Profile names and target edits do not replay a running trigger; disabling and re-enabling a profile rearms it. Launch loops are rejected when saving. Companion applications are left running when the trigger closes.
 
 Changes take effect on **Save changes**. Closing to tray keeps unsaved edits in the window but the monitor continues using the last saved settings. Pause is temporary and is not saved across restarts.
+
+The tray icon recovers after Explorer/taskbar recreation, including when Multi-Launch runs as administrator. **Hide to tray** checks or repairs registration before hiding; an icon that already exists is reused. If Windows temporarily cannot accept the icon, the main window stays visible and retries with increasing delays for up to one minute. **Retry tray** starts another attempt. Recovery stops its timer immediately on success; there is no repeating tray check while healthy. The window stays accessible until you hide it again. **Exit** on the main window can close the application even when the notification area is unavailable, with the usual unsaved-changes confirmation. Microsoft documents [taskbar recreation notifications](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar#taskbar-creation-notification) and [window-specific message filtering for elevated apps](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changewindowmessagefilterex).
 
 ## Game launcher
 
